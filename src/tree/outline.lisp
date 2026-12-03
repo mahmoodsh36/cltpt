@@ -7,6 +7,8 @@
    :render-tree
    :render-forest
    :render-outline
+   :map-outline
+   :drawing-style
    :*lsblk-style* :*ascii-style* :*simple-style*
    :render-as-s-expression
    :render-as-json
@@ -92,28 +94,34 @@ nil or arrays."))
 (defgeneric render-outline (nodes style)
   (:documentation "render a list of nodes using the given style."))
 
+(defun map-outline (nodes style fn)
+  (labels ((walk (nodes-list prefix)
+             (loop for rest on nodes-list
+                   for node = (car rest)
+                   for lastp = (null (cdr rest))
+                   for children = (cltpt/tree:tree-children node)
+                   do (funcall fn
+                               node
+                               (concatenate 'string
+                                            prefix
+                                            (if lastp
+                                                (last-branch-connector style)
+                                                (branch-connector style))))
+                      (when (and (should-expand node) children)
+                        (walk children
+                              (concatenate 'string
+                                           prefix
+                                           (if lastp
+                                               (last-child-prefix style)
+                                               (child-prefix style))))))))
+    (walk nodes "")))
+
 (defmethod render-outline (nodes (style drawing-style))
   (with-output-to-string (out)
-    (labels ((render-nodes (nodes-list prefix)
-               (loop for rest on nodes-list
-                     for node = (car rest)
-                     for lastp = (null (cdr rest))
-                     for children = (cltpt/tree:tree-children node)
-                     do (let ((connector (if lastp
-                                             (last-branch-connector style)
-                                             (branch-connector style)))
-                              (child-pfx (if lastp
-                                             (last-child-prefix style)
-                                             (child-prefix style))))
-                          (format out
-                                  "~a~a~a~%"
-                                  prefix
-                                  connector
-                                  (outline-text node))
-                          (when (and (should-expand node) children)
-                            (render-nodes children
-                                          (concatenate 'string prefix child-pfx)))))))
-      (render-nodes nodes ""))))
+    (map-outline nodes
+                 style
+                 (lambda (node prefix)
+                   (format out "~a~a~%" prefix (outline-text node))))))
 
 (defmethod render-outline (nodes (style path-style))
   (with-output-to-string (out)
