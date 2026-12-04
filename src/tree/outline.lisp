@@ -9,7 +9,7 @@
    :render-outline
    :map-outline
    :drawing-style
-   :*lsblk-style* :*ascii-style* :*simple-style*
+   :*lsblk-style* :*ascii-style* :*simple-style* :*indent-style*
    :render-as-s-expression
    :render-as-json
    :render-as-dot
@@ -83,6 +83,11 @@ nil or arrays."))
 (defparameter *simple-style*
   (make-instance 'drawing-style
                  :branch-connector "- " :last-branch-connector "- "
+                 :child-prefix "  " :last-child-prefix "  "))
+
+(defparameter *indent-style*
+  (make-instance 'drawing-style
+                 :branch-connector "" :last-branch-connector ""
                  :child-prefix "  " :last-child-prefix "  "))
 
 (defparameter *json-style* (make-instance 'json-style))
