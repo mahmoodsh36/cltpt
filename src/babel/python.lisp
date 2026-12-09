@@ -9,26 +9,8 @@
   "the name of the python function to use where the main code from babel gets placed.")
 
 (defun python-run-source (source)
-  (uiop:with-temporary-file (:pathname p :keep t)
-    (let ((temp-file (uiop:native-namestring p)))
-      ;; write code file
-      (with-open-file (f temp-file :direction :output :if-exists :supersede)
-        (write-string source f))
-      ;; run the interpreter on the file we wrote. -u so output reaches us as it is printed
-      ;; instead of when python's buffer fills.
-      (let* ((process (uiop:launch-program (list *python-interpreter* "-u" temp-file)
-                                           :output :stream
-                                           :error-output :stream))
-             (stdout (cltpt/reader:make-reader (uiop:process-info-output process)))
-             (stderr (cltpt/reader:make-reader (uiop:process-info-error-output process))))
-        (bt:make-thread
-         (lambda ()
-           ;; wait for process to finish and clean up temp file. its not ideal to run a thread
-           ;; just for this
-           (uiop:wait-process process)
-           (uiop:delete-file-if-exists temp-file))
-         :name "python-cleanup-worker")
-        (values stdout stderr)))))
+  ;; -u so output reaches us as it is printed instead of when python's buffer fills.
+  (babel-run-file (list *python-interpreter* "-u") source))
 
 (defun python-wrap-source (code result-type)
   (format nil

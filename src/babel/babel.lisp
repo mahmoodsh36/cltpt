@@ -8,9 +8,30 @@
 ;; currently hardcoded until we take the proper 'registry' approach.
 (defun babel-supported-p (lang)
   "whether LANG (a string) has a babel backend."
-  (member lang '("python" "c") :test #'equal))
+  (member lang '("python" "c" "bash") :test #'equal))
 
 (defgeneric babel-eval (lang code))
+
+(defun babel-run-file (command source &key type)
+  "run COMMAND on a temp file holding SOURCE (e.g. (\"bash\") runs `bash <file>'). returns (stdout
+stderr) as readers while the process may still be running."
+  (uiop:with-temporary-file (:pathname p :type type :keep t)
+    (let* ((temp-file (uiop:native-namestring p))
+           (process (progn
+                      (with-open-file (f temp-file :direction :output :if-exists :supersede)
+                        (write-string source f))
+                      (uiop:launch-program (append command (list temp-file))
+                                           :output :stream
+                                           :error-output :stream)))
+           (stdout (cltpt/reader:make-reader (uiop:process-info-output process)))
+           (stderr (cltpt/reader:make-reader (uiop:process-info-error-output process))))
+      ;; its not ideal to run a thread just for cleanup
+      (bt:make-thread
+       (lambda ()
+         (uiop:wait-process process)
+         (uiop:delete-file-if-exists temp-file))
+       :name "babel-cleanup-worker")
+      (values stdout stderr))))
 
 (defgeneric babel-eval* (lang code assignments result-type &key &allow-other-keys))
 

@@ -68,7 +68,8 @@
                 :depends-on ("tree" "combinator")
                 :components ((:file "babel")
                              (:file "python")
-                             (:file "c")))
+                             (:file "c")
+                             (:file "bash")))
                ;; TODO: maybe org-mode should not directly depend on roam/agenda/babel.
                (:module "org-mode"
                 :pathname "src/format/org-mode"
