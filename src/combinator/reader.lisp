@@ -21,10 +21,12 @@
 ;; inline some functions for performance
 (declaim (inline reader-char is-before-eof is-after-eof is-le-eof))
 
-(defconstant +default-initial-size+ (* 1024 8)
+(defconstant +default-initial-size+
+  (* 1024 8)
   "the starting size of the buffer.")
 
-(defconstant +default-growth-factor+ 2.0
+(defconstant +default-growth-factor+
+  2.0
   "multiplier for buffer expansion. like an array-list.")
 
 (defclass reader (sequence)

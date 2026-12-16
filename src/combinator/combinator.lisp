@@ -79,7 +79,6 @@ returns 0 if ctx is nil or has no parent match. result is cached."
                  (setf (context-parent-begin-cache ctx) begin)
                  begin)))))
 
-
 (defun context-copy (ctx &optional (parent-match (context-parent-match ctx)))
   (if ctx
       (make-context :rules (context-rules ctx)
@@ -186,11 +185,13 @@ to replace and new-rule is the rule to replace it with."
                       (setf (getf subrule :pattern) modification-rule))))))
     new-rule))
 
-(defvar *newline-string* (string #\newline))
-(defvar *whitespace-string* (concatenate 'string
-                                         (string #\tab)
-                                         (string #\space)
-                                         (string #\newline)))
+(defvar *newline-string*
+  (string #\newline))
+(defvar *whitespace-string*
+  (concatenate 'string
+               (string #\tab)
+               (string #\space)
+               (string #\newline)))
 
 (defun all-but-newline (ctx reader pos)
   "match all characters but a newline."
