@@ -7,12 +7,9 @@
 (defparameter *table-intersection-delimiter* #\+
   "the character for intersections in horizontal rules.")
 
-;; TODO: get-line-bounds is defined in org-list.lisp, move it to a better location that is
-;; available to both files.
-
 (defun is-table-line-at-pos-p (reader pos)
   "checks if the line at pos starts with a delimiter after trimming whitespace."
-  (multiple-value-bind (line-start line-end) (get-line-bounds reader pos)
+  (multiple-value-bind (line-start line-end) (cltpt/reader:reader-line-bounds reader pos)
     (let ((trimmed-start (cltpt/combinator:position-non-horizontal-whitespace
                           reader
                           line-start
@@ -24,7 +21,7 @@
 
 (defun is-hrule-line-at-pos-p (reader pos)
   "checks if the line at pos is a horizontal rule."
-  (multiple-value-bind (line-start line-end) (get-line-bounds reader pos)
+  (multiple-value-bind (line-start line-end) (cltpt/reader:reader-line-bounds reader pos)
     (let ((trimmed-start
             (cltpt/combinator:position-non-horizontal-whitespace reader line-start line-end)))
       (and trimmed-start
@@ -49,10 +46,46 @@
         (values content-start (1+ content-end))
         (values start start))))
 
+(defun make-table-cell-match (row-ctx reader cell-begin cell-end inline-rules)
+  "build a `table-cell' match for [CELL-BEGIN, CELL-END) under ROW-CTX."
+  (multiple-value-bind (content-begin content-end)
+      (find-content-bounds reader cell-begin cell-end)
+    (let* ((parent-begin (cltpt/combinator:context-parent-begin row-ctx))
+           (cell-match (cltpt/combinator:make-match
+                        :id 'table-cell
+                        :parent (cltpt/combinator:context-parent-match row-ctx)
+                        :begin (- cell-begin parent-begin)
+                        :end (- cell-end parent-begin)))
+           (cell-ctx (cltpt/combinator:context-copy row-ctx cell-match))
+           (content-node
+             (when (< content-begin content-end)
+               (let* ((cell-content-match (cltpt/combinator:make-match
+                                           :id 'table-cell-content
+                                           :parent (cltpt/combinator:context-parent-match cell-ctx)
+                                           :begin (- content-begin cell-begin)
+                                           :end (- content-end cell-begin)))
+                      (cell-content-ctx (cltpt/combinator:context-copy cell-ctx cell-content-match))
+                      (inline-children
+                        (when inline-rules
+                          (cltpt/combinator:scan-all-rules
+                           cell-content-ctx
+                           reader
+                           inline-rules
+                           content-begin
+                           content-end))))
+                 (setf (cltpt/combinator:match-children cell-content-match) inline-children)
+                 (cltpt/combinator:match-set-children-parent cell-content-match)
+                 cell-content-match))))
+      (setf (cltpt/combinator:match-children cell-match)
+            (when content-node (list content-node)))
+      (when content-node
+        (setf (cltpt/combinator/match:match-parent content-node) cell-match))
+      cell-match)))
+
 (defun parse-table-row (ctx reader row-start-offset inline-rules)
   "parses a single table row, creating a structured tree for cells and their content."
   (multiple-value-bind (line-start line-end)
-      (get-line-bounds reader row-start-offset)
+      (cltpt/reader:reader-line-bounds reader row-start-offset)
     (let* ((trimmed-line-start
              (cltpt/combinator:position-non-horizontal-whitespace reader line-start line-end))
            (row-match (cltpt/combinator:make-match
@@ -70,42 +103,8 @@
                               line-end)))
           (unless delimiter-pos (return)) ;; exit when no more '|' are found
           (when (> delimiter-pos current-pos)
-            (let* ((cell-begin current-pos)
-                   (cell-end delimiter-pos))
-              (multiple-value-bind (content-begin content-end)
-                  (find-content-bounds reader cell-begin cell-end)
-                (let* ((cell-match (cltpt/combinator:make-match
-                                    :id 'table-cell
-                                    :parent (cltpt/combinator:context-parent-match row-ctx)
-                                    :begin (- cell-begin (cltpt/combinator:context-parent-begin row-ctx))
-                                    :end (- cell-end (cltpt/combinator:context-parent-begin row-ctx))))
-                       (cell-ctx (cltpt/combinator:context-copy row-ctx cell-match))
-                       (content-node
-                         (when (< content-begin content-end)
-                           (let* ((cell-content-match (cltpt/combinator:make-match
-                                                       :id 'table-cell-content
-                                                       :parent (cltpt/combinator:context-parent-match cell-ctx)
-                                                       :begin (- content-begin cell-begin)
-                                                       :end (- content-end cell-begin)))
-                                  (cell-content-ctx (cltpt/combinator:context-copy cell-ctx cell-content-match))
-                                  (inline-children
-                                    (when inline-rules
-                                      (cltpt/combinator:scan-all-rules
-                                       cell-content-ctx
-                                       reader
-                                       inline-rules
-                                       content-begin
-                                       content-end))))
-                             (setf (cltpt/combinator:match-children cell-content-match)
-                                   inline-children)
-                             (cltpt/combinator:match-set-children-parent cell-content-match)
-                             cell-content-match)))
-                       (cell-children (when content-node
-                                        (list content-node))))
-                  (setf (cltpt/combinator:match-children cell-match) cell-children)
-                  (when content-node
-                    (setf (cltpt/combinator/match:match-parent content-node) cell-match))
-                  (push cell-match row-children)))))
+            (push (make-table-cell-match row-ctx reader current-pos delimiter-pos inline-rules)
+                  row-children))
           (let ((delimiter-node (cltpt/combinator:make-match
                                  :id 'table-cell-delimiter
                                  :parent (cltpt/combinator:context-parent-match row-ctx)
@@ -114,45 +113,12 @@
             (push delimiter-node row-children))
           (setf current-pos (1+ delimiter-pos))))
       ;; after the loop, check for a final cell after the last delimiter
-      ;; TODO: DRY this
       (multiple-value-bind (content-begin content-end)
           (find-content-bounds reader current-pos line-end)
         (when (< content-begin content-end)
           ;; there is content here, so create one last cell.
-          (let* ((cell-begin current-pos)
-                 (cell-end line-end)
-                 (cell-match (cltpt/combinator:make-match
-                              :id 'table-cell
-                              :parent (cltpt/combinator:context-parent-match row-ctx)
-                              :begin (- cell-begin (cltpt/combinator:context-parent-begin row-ctx))
-                              :end (- cell-end (cltpt/combinator:context-parent-begin row-ctx))))
-                 (cell-ctx (cltpt/combinator:context-copy row-ctx cell-match))
-                 (content-node
-                   (when (< content-begin content-end)
-                     (let* ((cell-content-match (cltpt/combinator:make-match
-                                                 :id 'table-cell-content
-                                                 :parent (cltpt/combinator:context-parent-match cell-ctx)
-                                                 :begin (- content-begin cell-begin)
-                                                 :end (- content-end cell-begin)))
-                            (cell-content-ctx (cltpt/combinator:context-copy cell-ctx cell-content-match))
-                            (inline-children
-                              (when inline-rules
-                                (cltpt/combinator:scan-all-rules
-                                 cell-content-ctx
-                                 reader
-                                 inline-rules
-                                 content-begin
-                                 content-end))))
-                       (setf (cltpt/combinator:match-children cell-content-match)
-                             inline-children)
-                       (cltpt/combinator:match-set-children-parent cell-content-match)
-                       cell-content-match)))
-                 (cell-children (when content-node
-                                  (list content-node))))
-            (setf (cltpt/combinator:match-children cell-match) cell-children)
-            (when content-node
-              (setf (cltpt/combinator/match:match-parent content-node) cell-match))
-            (push cell-match row-children))))
+          (push (make-table-cell-match row-ctx reader current-pos line-end inline-rules)
+                row-children)))
       ;; finalize row match
       (let ((reversed-children (nreverse row-children)))
         (setf (cltpt/combinator:match-end row-match)
@@ -166,7 +132,7 @@
 
 (defun org-table-matcher (ctx reader pos &optional inline-rules)
   "parses an org-mode table starting at pos. returns (values match-node, new-pos)."
-  (multiple-value-bind (first-line-start first-line-end) (get-line-bounds reader pos)
+  (multiple-value-bind (first-line-start first-line-end) (cltpt/reader:reader-line-bounds reader pos)
     (unless (and (member pos
                          (list first-line-start
                                (cltpt/combinator:position-non-horizontal-whitespace
@@ -185,7 +151,7 @@
       (when (cltpt/reader:is-after-eof reader current-pos)
         (return))
       (multiple-value-bind (line-start line-end)
-          (get-line-bounds reader current-pos)
+          (cltpt/reader:reader-line-bounds reader current-pos)
         (unless (is-table-line-at-pos-p reader line-start)
           (return))
         ;; push the row/hrule
@@ -244,69 +210,7 @@
 
 (defun reformat-table (str parse-tree)
   "takes a table parse tree and returns a new string with all columns neatly aligned."
-  (let ((col-widths (make-array 0 :adjustable t :fill-pointer t)))
-    ;; calculate all column widths.
-    (dolist (row-node (cltpt/combinator/match:match-children parse-tree))
-      (when (eq (cltpt/combinator/match:match-id row-node) 'table-row)
-        (let ((cell-nodes (remove-if-not
-                           (lambda (node)
-                             (eq (cltpt/combinator/match:match-id node) 'table-cell))
-                           (cltpt/combinator/match:match-children row-node)))
-              (row-begin (cltpt/combinator/match:match-begin row-node)))
-          (loop for cell-node in cell-nodes
-                for col-idx from 0
-                do (let* ((content-node (car (cltpt/combinator/match:match-children cell-node)))
-                          (cell-text (if content-node
-                                         (let ((base (+ row-begin (cltpt/combinator/match:match-begin cell-node))))
-                                           (subseq str
-                                                   (+ base (cltpt/combinator/match:match-begin content-node))
-                                                   (+ base (cltpt/combinator/match:match-end content-node))))
-                                         ""))
-                          (cell-width (length cell-text)))
-                     (when (>= col-idx (length col-widths))
-                       (vector-push-extend 0 col-widths))
-                     (setf (aref col-widths col-idx)
-                           (max (aref col-widths col-idx) cell-width)))))))
-    ;; build the formatted string directly from the parse tree.
-    (let ((num-columns (length col-widths)))
-      (with-output-to-string (s)
-        (loop for child-node in (cltpt/combinator/match:match-children parse-tree)
-              do
-                 (case (cltpt/combinator/match:match-id child-node)
-                   (table-row
-                    (write-char *table-v-delimiter* s)
-                    (let ((cell-nodes (remove-if-not
-                                       (lambda (node)
-                                         (eq (cltpt/combinator/match:match-id node) 'table-cell))
-                                       (cltpt/combinator/match:match-children child-node))))
-                      (loop for col-idx from 0 below num-columns
-                            do (let ((width (aref col-widths col-idx))
-                                     (cell-node (nth col-idx cell-nodes))
-                                     (cell-text ""))
-                                 (when cell-node
-                                   (let ((content-node
-                                           (car (cltpt/combinator/match:match-children
-                                                 cell-node))))
-                                     (when content-node
-                                       (setf cell-text
-                                             (subseq str
-                                                     (+ (cltpt/combinator/match:match-begin child-node)
-                                                        (cltpt/combinator/match:match-begin cell-node)
-                                                        (cltpt/combinator/match:match-begin content-node))
-                                                     (+ (cltpt/combinator/match:match-begin child-node)
-                                                        (cltpt/combinator/match:match-begin cell-node)
-                                                        (cltpt/combinator/match:match-end content-node)))))))
-                                 (format s " ~vA ~c" width cell-text *table-v-delimiter*)))))
-                   (table-hrule
-                    (write-char *table-v-delimiter* s)
-                    (loop for width across col-widths for is-first-col = t then nil
-                          do (unless is-first-col
-                               (write-char *table-intersection-delimiter* s))
-                             (dotimes (i (+ width 2))
-                               (write-char *table-h-delimiter* s)))
-                    (write-char *table-v-delimiter* s))
-                   (table-row-separator
-                    (write-char #\newline s))))))))
+  (list-to-table-string (table-match-to-list str parse-tree)))
 
 (defun get-cell-coordinates (cell-match)
   "takes a table-cell match and returns its (column . row) coordinates.
@@ -407,9 +311,9 @@ and returns a formatted org-mode table string."
                    ;; it's a data row
                    (progn
                      (write-char *table-v-delimiter* s)
-                     (loop for cell-text in row-data
-                           for col-idx from 0
-                           do (let ((width (aref col-widths col-idx)))
+                     (loop for col-idx below (length col-widths)
+                           do (let ((width (aref col-widths col-idx))
+                                    (cell-text (or (nth col-idx row-data) "")))
                                 (format s
                                         " ~vA ~c"
                                         width

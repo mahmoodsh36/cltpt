@@ -403,11 +403,6 @@ MUST-HAVE-KEYWORDS determines whether keywords must exist for a match to succeed
           ,(org-mode-text-object-rule-except '(org-header org-list)))
   :documentation "org-mode list.")
 
-(defun get-list-type-from-obj (obj list-match)
-  (if (getf (getf (cltpt/combinator:match-props list-match) :type) :ordered-p)
-      :ol
-      :ul))
-
 (defvar *html-checkbox-replacements*
   '((:checked . "<span class='org-checkbox org-checkbox-checked' aria-checked='true'>[X]</span>")
     (:partial . "<span class='org-checkbox org-checkbox-partial' aria-checked='mixed'>[-]</span>")
@@ -442,6 +437,14 @@ only for tag pairs with no per-backend logic; dynamic tags keep their `pcase'."
     (:html html)
     (:latex latex)))
 
+(defun make-relative-change (offset begin end operator)
+  "make a change replacing [BEGIN, END) with OPERATOR, positions relative to OFFSET."
+  (cltpt/buffer:make-change
+   :operator operator
+   :region (cltpt/buffer:region-decf
+            (cltpt/buffer:make-region :begin begin :end end)
+            offset)))
+
 (defun generate-list-changes (match backend obj &optional base-offset (depth 0))
   "generate changes for converting an org-list match to HTML/LaTeX.
 
@@ -451,7 +454,7 @@ used for all region-decf calculations to get positions relative to the text-obje
          (match-begin (cltpt/combinator:match-begin-absolute match))
          ;; use provided base-offset, or match-begin for top-level list
          (offset (or base-offset match-begin))
-         (list-type (get-list-type-from-obj obj match))
+         (list-type (get-list-type match))
          ;; get bullet marker for ordered list type detection
          (first-item (first (cltpt/combinator:match-children match)))
          (bullet-node (when first-item
@@ -484,13 +487,7 @@ used for all region-decf calculations to get positions relative to the text-obje
                   (format nil "~%\\end{enumerate}~%"))))))
     ;; schedule change for opening tag first
     (setf changes
-          (list (cltpt/buffer:make-change
-                 :region (cltpt/buffer:region-decf
-                          (cltpt/buffer:make-region
-                           :begin match-begin
-                           :end match-begin)
-                          offset)
-                 :operator open-tag)))
+          (list (make-relative-change offset match-begin match-begin open-tag)))
     ;; process list items in order
     (dolist (child (cltpt/combinator:match-children match))
       (when (eq (cltpt/combinator:match-id child) 'list-item)
@@ -514,26 +511,22 @@ used for all region-decf calculations to get positions relative to the text-obje
                (item-end (cltpt/combinator:match-end-absolute child)))
           ;; bullet replacement
           (when bullet-match
-            (push (cltpt/buffer:make-change
-                   :region (cltpt/buffer:region-decf
-                            (cltpt/buffer:make-region
-                             :begin bullet-begin
-                             :end bullet-end)
-                            offset)
-                   :operator (backend-tag backend "<li>" "\\item "))
+            (push (make-relative-change
+                   offset
+                   bullet-begin
+                   bullet-end
+                   (backend-tag backend "<li>" "\\item "))
                   changes))
           ;; checkbox replacement
           (when checkbox-match
-            (push (cltpt/buffer:make-change
-                   :region (cltpt/buffer:region-decf
-                            (cltpt/buffer:make-region
-                             :begin checkbox-begin
-                             :end checkbox-end)
-                            offset)
-                   :operator (get-checkbox-replacement
-                              (getf (cltpt/combinator:match-props checkbox-match)
-                                    :state)
-                              backend))
+            (push (make-relative-change
+                   offset
+                   checkbox-begin
+                   checkbox-end
+                   (get-checkbox-replacement
+                    (getf (cltpt/combinator:match-props checkbox-match)
+                          :state)
+                    backend))
                   changes))
           ;; nested lists (recurse)
           (when content-match
@@ -546,19 +539,15 @@ used for all region-decf calculations to get positions relative to the text-obje
                                                            (1+ depth)))
                   (push sub-change changes)))))
           ;; item close
-          (push (cltpt/buffer:make-change
-                 :region (cltpt/buffer:region-decf
-                          (cltpt/buffer:make-region :begin item-end :end item-end)
-                          offset)
-                 :operator (backend-tag backend "</li>" ""))
+          (push (make-relative-change
+                 offset
+                 item-end
+                 item-end
+                 (backend-tag backend "</li>" ""))
                 changes))))
     ;; closing tag last
     (let ((match-end (cltpt/combinator:match-end-absolute match)))
-      (push (cltpt/buffer:make-change
-             :region (cltpt/buffer:region-decf
-                      (cltpt/buffer:make-region :begin match-end :end match-end)
-                      offset)
-             :operator close-tag)
+      (push (make-relative-change offset match-end match-end close-tag)
             changes))
     (nreverse changes)))
 
@@ -684,17 +673,12 @@ of the header's title instead of being parsed as a todo keyword."
           (loop for match in (cltpt/combinator:find-submatch-all match 'tag)
                 collect (cltpt/combinator:match-text match str1)))))
 
-;; TODO: i need to make this easier to do. we shouldnt need to construct a text-object just
-;; to parse a timestamp.
 (defun parse-inactive-timestamp-string (str)
   "parse a string like \"[2025-10-30 Thu 17:42:02]\" into a local-time timestamp."
   (let* ((reader (cltpt/combinator:reader-from-input str))
          (match (cltpt/combinator:apply-rule nil org-timestamp-bracket reader 0)))
     (when match
-      (let ((dummy-obj (make-instance 'cltpt/base:text-object)))
-        (setf (cltpt/buffer:buffer-own-text dummy-obj) str)
-        (cltpt/base:text-object-init dummy-obj str match)
-        (org-timestamp-match-to-time dummy-obj match)))))
+      (org-timestamp-match-to-time str match))))
 
 (defun get-repeat-interval (repeat-num repeat-word)
   (let ((repeat-num (parse-integer repeat-num :junk-allowed t)))
@@ -1042,13 +1026,11 @@ they are preceding siblings. this is the case for objects whose rule doesnt
              :desc nil
              :text-obj obj)))))
 
-;; TODO: this uses nconc all the time which causes squared complexity
 (defmethod cltpt/base:text-object-convert ((obj org-table)
                                            backend)
   (let* ((match (cltpt/base:text-object-match obj))
          (changes)
          (match-begin (cltpt/combinator:match-begin-absolute match))
-         (escape-regions)
          (open-tag
            (cltpt/base:pcase backend
              (:html "<table>")
@@ -1077,12 +1059,10 @@ they are preceding siblings. this is the case for objects whose rule doesnt
          (cell-separator (backend-tag backend nil "&"))
          (row-separator (backend-tag backend nil "\\\\ \\hline")))
     ;; opening tag
-    (setf changes
-          (list (cltpt/buffer:make-change
-                 :operator open-tag
-                 :region (cltpt/buffer:make-region
-                          :begin 0
-                          :end 0))))
+    (push (cltpt/buffer:make-change
+           :operator open-tag
+           :region (cltpt/buffer:make-region :begin 0 :end 0))
+          changes)
     ;; handle table cells
     (loop for row-match in (cltpt/combinator:match-children match)
           for is-first-row = t then nil
@@ -1094,16 +1074,12 @@ they are preceding siblings. this is the case for objects whose rule doesnt
                                  (list (unless is-first-row row-separator)
                                        row-open-tag))
                          'string)))
-                  (nconc changes
-                         (list (cltpt/buffer:make-change
-                                :operator final-open-tag
-                                :region (cltpt/buffer:region-decf
-                                         (cltpt/buffer:make-region
-                                          :begin (cltpt/combinator:match-begin-absolute
-                                                  row-match)
-                                          :end (cltpt/combinator:match-begin-absolute
-                                                row-match))
-                                         match-begin)))))
+                  (push (make-relative-change
+                         match-begin
+                         (cltpt/combinator:match-begin-absolute row-match)
+                         (cltpt/combinator:match-begin-absolute row-match)
+                         final-open-tag)
+                        changes))
                 (loop for cell-match
                         in (cltpt/combinator:find-submatch-all
                             row-match
@@ -1116,55 +1092,42 @@ they are preceding siblings. this is the case for objects whose rule doesnt
                                    (list (unless is-first-cell cell-separator)
                                          cell-open-tag))
                                   'string)))
-                           (nconc changes
-                                  (list
-                                   (cltpt/buffer:make-change
-                                    :operator final-open-tag
-                                    :region (cltpt/buffer:region-decf
-                                             (cltpt/buffer:make-region
-                                              ;; we use 1- to get the | at the start replaced
-                                              :begin (1- (cltpt/combinator:match-begin-absolute cell-match))
-                                              :end (cltpt/combinator:match-begin-absolute cell-match))
-                                             match-begin)))))
+                           (push (make-relative-change
+                                  match-begin
+                                  ;; we use 1- to get the | at the start replaced
+                                  (1- (cltpt/combinator:match-begin-absolute cell-match))
+                                  (cltpt/combinator:match-begin-absolute cell-match)
+                                  final-open-tag)
+                                 changes))
                          (when cell-close-tag
-                           (nconc
-                            changes
-                            (list
-                             (cltpt/buffer:make-change
-                              :operator cell-close-tag
-                              :region (cltpt/buffer:region-decf
-                                       (cltpt/buffer:make-region
-                                        :begin (cltpt/combinator:match-end-absolute cell-match)
-                                        :end (cltpt/combinator:match-end-absolute cell-match))
-                                       match-begin))))))
-                (nconc changes
-                       (list (cltpt/buffer:make-change
-                              :operator (or row-close-tag
-                                            "")
-                              :region (cltpt/buffer:region-decf
-                                       (cltpt/buffer:make-region
-                                        ;; we add 1- to get the | at the end of the row
-                                        :begin (1- (cltpt/combinator:match-end-absolute row-match))
-                                        :end (cltpt/combinator:match-end-absolute row-match))
-                                       match-begin)))))
+                           (push (make-relative-change
+                                  match-begin
+                                  (cltpt/combinator:match-end-absolute cell-match)
+                                  (cltpt/combinator:match-end-absolute cell-match)
+                                  cell-close-tag)
+                                 changes)))
+                (push (make-relative-change
+                       match-begin
+                       ;; we add 1- to get the | at the end of the row
+                       (1- (cltpt/combinator:match-end-absolute row-match))
+                       (cltpt/combinator:match-end-absolute row-match)
+                       (or row-close-tag ""))
+                      changes))
                ('table-hrule
-                (nconc changes
-                       (list (cltpt/buffer:make-change
-                              :operator ""
-                              :region (cltpt/buffer:region-decf
-                                       (cltpt/buffer:make-region
-                                        :begin (cltpt/combinator:match-begin-absolute row-match)
-                                        :end (cltpt/combinator:match-end-absolute row-match))
-                                       match-begin)))))))
+                (push (make-relative-change
+                       match-begin
+                       (cltpt/combinator:match-begin-absolute row-match)
+                       (cltpt/combinator:match-end-absolute row-match)
+                       "")
+                      changes))))
     ;; ending tag
-    (nconc changes
-           (list (cltpt/buffer:make-change
-                  :operator close-tag
-                  :region (cltpt/buffer:make-region
-                           :begin (length (cltpt/base:text-object-text obj))
-                           :end (length (cltpt/base:text-object-text obj))))))
+    (let ((text-len (length (cltpt/base:text-object-text obj))))
+      (push (cltpt/buffer:make-change
+             :operator close-tag
+             :region (cltpt/buffer:make-region :begin text-len :end text-len))
+            changes))
     (list :text (cltpt/base:text-object-text obj)
-          :changes changes
+          :changes (nreverse changes)
           :escape nil
           :recurse t)))
 

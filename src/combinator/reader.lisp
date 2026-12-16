@@ -6,7 +6,7 @@
    :is-le-eof :reader-from-string :reader-buffer-fill :reader-from-input :reader-eof-reached
    :reader-fully-consume :reader-to-string :reader-ensure-fill-upto :reader-fill-available
    :reader-fast-buffer :reader-fast-buffer-length
-   :reader-position :reader-position-if :reader-position-if-not
+   :reader-position :reader-position-if :reader-position-if-not :reader-line-bounds
    :*reader-fast-buffer* :*reader-fast-buffer-length*))
 
 (in-package :cltpt/reader)
@@ -254,6 +254,23 @@ non-generic alternative to cl:position-if-not."
         while c
         unless (funcall predicate c)
           return i))
+
+(defun reader-line-bounds (reader pos)
+  "return (values line-start line-end) for the line containing POS."
+  (if (is-after-eof reader pos)
+      (let ((len (reader-buffer-fill reader)))
+        (values len len))
+      (let* ((line-start (or (loop for i fixnum from (1- pos) downto 0
+                                   when (char= (reader-char reader i) #\newline)
+                                     return (1+ i))
+                             0))
+             (line-end (or (reader-position
+                            reader
+                            #\newline
+                            line-start
+                            (reader-buffer-fill reader))
+                           (reader-buffer-fill reader))))
+        (values line-start line-end))))
 
 (defun reader-string= (reader string &key (start1 0) end1 (start2 0) end2)
   "behaves like string= does for strings. (inplace-comparison)"

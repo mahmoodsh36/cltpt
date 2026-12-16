@@ -2,23 +2,6 @@
 
 ;; org-list parsing currently makes use of `reader-buffer-fill' which will not work well with streams
 
-(defun get-line-bounds (reader pos)
-  "returns (values line-start, line-end) for the line at pos."
-  (if (cltpt/reader:is-after-eof reader pos)
-      (let ((len (cltpt/reader:reader-buffer-fill reader)))
-        (values len len))
-      (let* ((line-start (or (loop for i fixnum from (1- pos) downto 0
-                                   when (char= (cltpt/reader:reader-char reader i) #\newline)
-                                     return (1+ i))
-                             0))
-             (line-end (or (cltpt/reader:reader-position
-                            reader
-                            #\newline
-                            line-start
-                            (cltpt/reader:reader-buffer-fill reader))
-                           (cltpt/reader:reader-buffer-fill reader))))
-        (values line-start line-end))))
-
 (defun count-leading-spaces (reader start end)
   (loop for i fixnum from start below end
         while (char= (cltpt/reader:reader-char reader i) #\space)
@@ -266,7 +249,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
 (defun parse-single-list-item (ctx reader item-start-pos item-indent inline-rules)
   "parse a single list item. returns the item match, or nil."
   (multiple-value-bind (line-start line-end)
-      (get-line-bounds reader item-start-pos)
+      (cltpt/reader:reader-line-bounds reader item-start-pos)
     (let ((bullet-match (parse-bullet reader line-start line-end item-indent)))
       (unless bullet-match
         (return-from parse-single-list-item nil))
@@ -335,7 +318,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
           (when (cltpt/reader:is-after-eof reader current-scan-pos)
             (return))
           (multiple-value-bind (next-l-start next-l-end)
-              (get-line-bounds reader current-scan-pos)
+              (cltpt/reader:reader-line-bounds reader current-scan-pos)
             (let ((next-indent (count-leading-spaces reader next-l-start next-l-end)))
               (if (and (> next-indent item-indent)
                        (not (parse-bullet reader next-l-start next-l-end next-indent next-indent)))
@@ -422,7 +405,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
     (loop
       (when (cltpt/reader:is-after-eof reader current-pos)
         (return))
-      (multiple-value-bind (ls le) (get-line-bounds reader current-pos)
+      (multiple-value-bind (ls le) (cltpt/reader:reader-line-bounds reader current-pos)
         (unless (= current-pos ls)
           (return))
         (when (cltpt/reader:is-after-eof reader ls)
@@ -456,7 +439,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
               (and (> pos 0)
                    (char= (cltpt/reader:reader-char reader (1- pos)) #\newline)))
     (return-from org-list-matcher nil))
-  (multiple-value-bind (ls le) (get-line-bounds reader pos)
+  (multiple-value-bind (ls le) (cltpt/reader:reader-line-bounds reader pos)
     (let* ((indent (count-leading-spaces reader ls le))
            (first-bullet-match (parse-bullet reader ls le indent)))
       (unless (and (>= indent minimum-indent) first-bullet-match)
@@ -651,7 +634,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
             (setf depth (max depth (1+ (get-list-depth sub-list))))))))
     depth))
 
-(defun get-list-type (str list-node)
+(defun get-list-type (list-node)
   (if (getf (getf (cltpt/combinator:match-props list-node) :type) :ordered-p)
       :ol
       :ul))
