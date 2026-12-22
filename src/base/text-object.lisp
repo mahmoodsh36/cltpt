@@ -222,6 +222,10 @@ taking care of children indicies would cause issues."
     :accessor document-escapes
     :initform nil
     :documentation "escape sequences detected during parsing.")
+   (parse-steps
+    :accessor document-parse-steps
+    :initform nil
+    :documentation "the top-level `cltpt/combinator:scan-step' list, kept for incremental reparsing.")
    (src-file
     :accessor document-src-file
     :initform nil

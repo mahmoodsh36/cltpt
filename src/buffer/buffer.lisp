@@ -198,6 +198,9 @@
       (incf (buffer-region-begin child) delta)
       (incf (buffer-region-end child) delta))))
 
+;; splitting and reconcatenating the string makes every edit linear in the text length.
+;; a gap buffer or another structure that tracks changes could avoid that, but im not yet sure
+;; which fits best here.
 (defmethod buffer-replace ((buffer buffer) start end text &key (delegate t) propagate)
   (if delegate
       (multiple-value-bind (target t-start t-end) (resolve-delegation buffer start end)

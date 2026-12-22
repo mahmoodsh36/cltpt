@@ -208,6 +208,17 @@ the '\\' and processes the char normally (replace or emit)."
       (cltpt/buffer:apply-scheduled-changes text-obj))
     (text-object-text text-obj)))
 
+;; a :before method on `document' runs after those of its subclasses, which may still reparse the
+;; document (e.g. babel) and drop changes scheduled on its children.
+(defmethod convert-tree :before ((doc document) fmt-src fmt-dest &key (escape t) &allow-other-keys)
+  "schedule the replacement of DOC's escape sequences."
+  (when escape
+    (dolist (match (document-escapes doc))
+      (cltpt/buffer:schedule-change doc
+                                    (cltpt/combinator:match-begin-absolute match)
+                                    (cltpt/combinator:match-end-absolute match)
+                                    (getf (cltpt/combinator:match-props match) :replace)))))
+
 (defmethod convert-document (src-fmt
                              dest-fmt
                              (doc document))
@@ -221,28 +232,6 @@ before calling `convert-tree' on the given DOC."
                              :dest-fmt dest-fmt
                              :src-fmt src-fmt)))
         (template (text-format-conversion-template dest-fmt)))
-    ;; process escape sequences by applying them as incremental changes to the document
-    (let* ((escapes (document-escapes doc)))
-      (when escapes
-        (let* ((changes
-                 (loop for escape in escapes
-                       collect (cltpt/buffer:make-change
-                                :operator (getf (cltpt/combinator/match::match-props escape) :replace)
-                                :region (cltpt/buffer:make-region
-                                         :begin (cltpt/combinator:match-begin-absolute escape)
-                                         :end (cltpt/combinator:match-end-absolute escape))))))
-          (loop for change in changes
-                for str = (cltpt/buffer:change-operator change)
-                for change-region = (cltpt/buffer:change-region change)
-                for args = (cltpt/buffer:change-args change)
-                do (apply 'cltpt/buffer:schedule-change
-                          doc
-                          (cltpt/buffer:region-begin change-region)
-                          (cltpt/buffer:region-end change-region)
-                          str
-                          (merge-plist args
-                                       (list :new-level nil
-                                             :delegate t)))))))
     ;; here we've bound :text-obj in *convert-info* so that
     ;; we can access it from within the template.
     (if template

@@ -131,3 +131,26 @@ int main(void) {
                              expected-output
                              "babel test should match expected output")
                "babel test should match expected output")))
+
+(defun convert-with-babel (text)
+  (let ((cltpt/org-mode::*org-enable-babel* t))
+    (cltpt/base:convert-document :org-mode :html (cltpt/base:parse :org-mode text))))
+
+;; the reparse after evaluation must not drop escapes in other sections
+(fiveam:test test-org-babel-keeps-escapes
+  (let ((output (convert-with-babel "* one
+text \\*a b
+* two
+#+begin_src bash :results output
+echo hi
+#+end_src
+tail")))
+    (fiveam:is (search "text *a b" output))
+    (fiveam:is (null (search "\\*a" output)))))
+
+(fiveam:test test-org-babel-evaluates-once
+  (uiop:with-temporary-file (:pathname path)
+    (convert-with-babel (format nil
+                                "#+begin_src bash :results output~%echo x >> ~A~%#+end_src~%"
+                                (uiop:native-namestring path)))
+    (fiveam:is (= 1 (length (uiop:read-file-lines path))))))

@@ -7,7 +7,8 @@
    :reader-fully-consume :reader-to-string :reader-ensure-fill-upto :reader-fill-available
    :reader-fast-buffer :reader-fast-buffer-length
    :reader-position :reader-position-if :reader-position-if-not :reader-line-bounds
-   :*reader-fast-buffer* :*reader-fast-buffer-length*))
+   :*reader-fast-buffer* :*reader-fast-buffer-length*
+   :*read-lo* :*read-hi*))
 
 (in-package :cltpt/reader)
 
@@ -17,6 +18,23 @@
 ;; thread-local fast path for pre-filled readers, to avoid CLOS dispatching which would cause performance hit
 (defvar *reader-fast-buffer* nil)
 (defvar *reader-fast-buffer-length* 0)
+
+;; when *read-lo* is non-nil, every read widens [*read-lo*, *read-hi*) to cover the positions read,
+;; so incremental parsing can tell which edits a match depends on. a read of the EOF position counts.
+(defvar *read-lo* nil)
+(defvar *read-hi* 0)
+(declaim (type (or null fixnum) *read-lo*)
+         (type fixnum *read-hi*))
+
+(declaim (inline note-read))
+(defun note-read (lo hi)
+  (declare (type fixnum lo hi))
+  (let ((cur *read-lo*))
+    (when cur
+      (when (< lo cur)
+        (setf *read-lo* lo))
+      (when (> hi *read-hi*)
+        (setf *read-hi* hi)))))
 
 ;; inline some functions for performance
 (declaim (inline reader-char is-before-eof is-after-eof is-le-eof))
@@ -76,7 +94,9 @@
     r))
 
 (defmethod reader-buffer-fill ((reader reader))
-  (fill-pointer (reader-buffer reader)))
+  (let ((fill (fill-pointer (reader-buffer reader))))
+    (note-read fill (1+ fill))
+    fill))
 
 (defun reader-from-string (str)
   (let* ((len (length str))
@@ -190,6 +210,7 @@ blocks until the stream is fully consumed."
 (defun reader-char (reader idx)
   "read character at a specific position. returns NIL if it is beyond EOF."
   (declare (type fixnum idx))
+  (note-read idx (1+ idx))
   (let ((fb *reader-fast-buffer*))
     (if fb
         ;; fast path, no CLOS access
@@ -203,7 +224,9 @@ blocks until the stream is fully consumed."
   "return whether IDX is strictly before EOF."
   (let ((fb *reader-fast-buffer*))
     (if fb
-        (< (the fixnum idx) (the fixnum *reader-fast-buffer-length*))
+        (progn
+          (note-read idx (1+ idx))
+          (< (the fixnum idx) (the fixnum *reader-fast-buffer-length*)))
         (not (null (reader-char reader idx))))))
 
 (defun is-le-eof (reader idx)
@@ -222,11 +245,14 @@ uses the fast-buffer path when available. non-generic alternative to `position'.
            (type character char))
   (let ((fb *reader-fast-buffer*))
     (if fb
-        (let ((fb-len (the fixnum *reader-fast-buffer-length*)))
-          (declare (type simple-string fb))
-          (loop for i fixnum from start below (min end fb-len)
-                when (char= (schar fb i) char)
-                  return i))
+        (let* ((fb-len (the fixnum *reader-fast-buffer-length*))
+               (found (loop for i fixnum from start below (min end fb-len)
+                            when (char= (schar (the simple-string fb) i) char)
+                              return i)))
+          (note-read start (cond (found (1+ found))
+                                 ((<= end fb-len) end)
+                                 (t (1+ fb-len))))
+          found)
         (loop for i fixnum from start below end
               for c = (reader-char reader i)
               while c
@@ -264,11 +290,12 @@ non-generic alternative to cl:position-if-not."
                                    when (char= (reader-char reader i) #\newline)
                                      return (1+ i))
                              0))
+             ;; search unbounded so a found newline doesn't depend on where EOF is
              (line-end (or (reader-position
                             reader
                             #\newline
                             line-start
-                            (reader-buffer-fill reader))
+                            most-positive-fixnum)
                            (reader-buffer-fill reader))))
         (values line-start line-end))))
 
@@ -285,6 +312,7 @@ non-generic alternative to cl:position-if-not."
         (let ((fb-len (the fixnum *reader-fast-buffer-length*)))
           (declare (type fixnum fb-len)
                    (type simple-string fb))
+          (note-read start1 (min end1 (+ start1 (- end2 start2)) (1+ fb-len)))
           (loop for i1 fixnum from start1 below end1
                 for i2 fixnum from start2 below end2
                 do (when (>= i1 fb-len)
@@ -316,6 +344,7 @@ non-generic alternative to cl:position-if-not."
         ;; fast path, direct buffer comparison - fb is a simple-string
         (let ((fb-len (the fixnum *reader-fast-buffer-length*)))
           (declare (type fixnum fb-len))
+          (note-read start1 (min end1 (+ start1 (- end2 start2)) (1+ fb-len)))
           (locally (declare (type simple-string fb))
             (loop for i1 fixnum from start1 below end1
                   for i2 fixnum from start2 below end2

@@ -292,7 +292,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
              (item-ctx (cltpt/combinator:context-copy ctx item-match))
              (item-children)
              (content-segments)
-             (current-scan-pos (if (< line-end (cltpt/reader:reader-buffer-fill reader))
+             (current-scan-pos (if (cltpt/reader:is-before-eof reader line-end)
                                    (1+ line-end)
                                    line-end))
              (end-of-content-text line-end))
@@ -326,7 +326,7 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
                     (let ((extra-start (+ next-l-start next-indent)))
                       (when (< extra-start next-l-end)
                         (push (cons extra-start next-l-end) content-segments)))
-                    (setf current-scan-pos (if (< next-l-end (cltpt/reader:reader-buffer-fill reader))
+                    (setf current-scan-pos (if (cltpt/reader:is-before-eof reader next-l-end)
                                                (1+ next-l-end)
                                                next-l-end))
                     (setf end-of-content-text next-l-end))
@@ -423,11 +423,13 @@ if PRE-COMPUTED-INDENT is supplied the count-leading-spaces call is skipped."
                 (if item-match
                     (progn
                       (push item-match item-nodes)
-                      (setf current-pos
-                            (min (+ 1
-                                    ctx-parent-begin
-                                    (cltpt/combinator:match-end item-match))
-                                 (cltpt/reader:reader-buffer-fill reader))))
+                      (let ((next (+ 1
+                                     ctx-parent-begin
+                                     (cltpt/combinator:match-end item-match))))
+                        (setf current-pos
+                              (if (cltpt/reader:is-le-eof reader next)
+                                  next
+                                  (cltpt/reader:reader-buffer-fill reader)))))
                     (return)))
               (return)))))
     (nreverse item-nodes)))

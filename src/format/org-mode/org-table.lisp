@@ -126,7 +126,7 @@
         (setf (cltpt/combinator:match-children row-match) reversed-children)
         (dolist (child reversed-children)
           (setf (cltpt/combinator/match:match-parent child) row-match))
-        (values row-match (if (< line-end (cltpt/reader:reader-buffer-fill reader))
+        (values row-match (if (cltpt/reader:is-before-eof reader line-end)
                               (1+ line-end)
                               line-end))))))
 
@@ -172,10 +172,10 @@
                 (parse-table-row table-ctx reader line-start inline-rules)
               (push row-node row-nodes)))
         ;; push the newline separator if it exists
-        (let ((next-line-start (if (< line-end (cltpt/reader:reader-buffer-fill reader))
+        (let ((next-line-start (if (cltpt/reader:is-before-eof reader line-end)
                                    (1+ line-end)
                                    line-end)))
-          (when (< line-end (cltpt/reader:reader-buffer-fill reader))
+          (when (cltpt/reader:is-before-eof reader line-end)
             (let ((separator-match (cltpt/combinator:make-match
                                     :id 'table-row-separator
                                     :parent (cltpt/combinator:context-parent-match table-ctx)

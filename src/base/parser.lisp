@@ -137,136 +137,132 @@ the function passes the state between recursive calls by returning two values:
                     (text-object-types (text-format-text-object-types format))
                     doc)
   "parse a string, returning a document object tree."
-  (let* ((all-objects)
-         (text-object-types-hash (make-hash-table :test 'eq
-                                                  :size (length text-object-types)))
-         (data
-           (remove-if-not
-            'identity
-            (loop for type1 in text-object-types
-                  do (setf (gethash type1 text-object-types-hash) t)
-                  collect (text-object-rule-from-subclass type1)))))
-    (multiple-value-bind (matches escaped) (cltpt/combinator:parse input data)
-      (loop for m in matches
-            do (multiple-value-bind (top-level-result updated-objects)
-                   (handle-match input
-                                 m
-                                 all-objects
-                                 text-object-types-hash)
-                 (setf all-objects updated-objects)))
-      ;; here we build the text object forest (collection of trees) properly.
-      ;; once we are done parsing with the combinator we can safely turn it into a string,
-      ;; this ofcourse doesnt work incrementally.
-      (let* ((str1 (coerce input 'string))
-             (top-level
-               (reverse
-                (remove-if
-                 (lambda (item) (text-object-parent item))
-                 all-objects)))
-             (doc (or doc
-                      (make-instance (text-format-document-type format)
-                                     :text str1))))
-        (setf (text-object-text-region doc)
-              (cltpt/buffer:make-region :begin 0 :end (length str1)))
-        (setf (slot-value doc 'text) str1)
-        (mapc
-         (lambda (entry)
-           (text-object-set-parent entry doc)
-           (text-object-adjust-to-parent entry doc))
-         top-level)
-        (setf (text-object-children doc) top-level)
-        ;; we need to finalize only after the top-level doc object has been set as parent
-        (finalize-doc doc)
-        (setf (slot-value doc 'escapes) escaped)
-        doc))))
+  (build-doc format
+             input
+             (cltpt/combinator:scan-steps input (rules-from-types text-object-types))
+             text-object-types
+             doc))
+
+(defun rules-from-types (text-object-types)
+  (remove-if-not 'identity
+                 (mapcar 'text-object-rule-from-subclass text-object-types)))
+
+(defun build-doc (format input steps text-object-types doc)
+  "build the document tree from the top-level scan STEPS of INPUT, into DOC if given."
+  (let ((all-objects)
+        (text-object-types-hash (make-hash-table :test 'eq
+                                                 :size (length text-object-types))))
+    (dolist (type1 text-object-types)
+      (setf (gethash type1 text-object-types-hash) t))
+    (dolist (step steps)
+      (let ((m (cltpt/combinator:scan-step-match step)))
+        (when m
+          (multiple-value-bind (top-level-result updated-objects)
+              (handle-match input m all-objects text-object-types-hash)
+            (declare (ignore top-level-result))
+            (setf all-objects updated-objects)))))
+    ;; here we build the text object forest (collection of trees) properly.
+    ;; once we are done parsing with the combinator we can safely turn it into a string,
+    ;; this ofcourse doesnt work incrementally.
+    (let* ((str1 (coerce input 'string))
+           (top-level
+             (reverse
+              (remove-if
+               (lambda (item) (text-object-parent item))
+               all-objects)))
+           (doc (or doc
+                    (make-instance (text-format-document-type format)
+                                   :text str1))))
+      (setf (text-object-text-region doc)
+            (cltpt/buffer:make-region :begin 0 :end (length str1)))
+      (setf (slot-value doc 'text) str1)
+      (mapc
+       (lambda (entry)
+         (text-object-set-parent entry doc)
+         (text-object-adjust-to-parent entry doc))
+       top-level)
+      (setf (text-object-children doc) top-level)
+      ;; we need to finalize only after the top-level doc object has been set as parent
+      (finalize-doc doc)
+      (setf (slot-value doc 'escapes)
+            (loop for step in steps
+                  append (cltpt/combinator:scan-step-escapes step)))
+      (setf (document-parse-steps doc) steps)
+      doc)))
 
 (defun finalize-doc (doc)
   (loop for child in (text-object-children doc)
         do (finalize-doc child))
   (text-object-finalize doc))
 
-;; this is used for incremental parsing. it takes the region where the
-;; modification happened, and modifies the object tree accordingly.
-;; modifying the string is done in buffer.lisp and runs in linear time.
-;; linear time is unavoiadble if we are detecting changes by position in the string.
-;; and we arent doing anything smart about it. a gap buffer is an option, but im not sure
-;; it would be the most fitting here.
-;; in the future, perhaps we can use a more sophisticated data structure that can
-;; keep track of changes in a way that doesnt require us to "split" the string and
-;; "reconcatenate" which is the operation that requires linear time (in buffer.lisp).
-;; TODO: this doesnt work correctly when there is a "complex" change where the part of
-;; text before 'target-obj' would form an object with the part next to it that is in
-;; 'target-obj'. im not yet sure how to overcome this issue.
+(defun shift-scan-step (step delta)
+  "move STEP, its top-level match and its escapes by DELTA (children are relative)."
+  (incf (cltpt/combinator:scan-step-start step) delta)
+  (incf (cltpt/combinator:scan-step-lo step) delta)
+  (incf (cltpt/combinator:scan-step-hi step) delta)
+  (dolist (m (cons (cltpt/combinator:scan-step-match step)
+                   (cltpt/combinator:scan-step-escapes step)))
+    (when m
+      (incf (cltpt/combinator:match-begin m) delta)
+      (incf (cltpt/combinator:match-end m) delta)))
+  step)
+
+(defun rescan-steps (old-steps text rules begin end new-len)
+  "return the scan steps of TEXT, where [BEGIN, END) of the text OLD-STEPS were scanned from has
+been replaced by NEW-LEN chars. rescans from the first step that read the edit until the scan
+reaches the start of an old step that, along with every step after it, read only text after the
+edit. from there the old steps are reused, shifted."
+  (let* ((old (coerce old-steps 'vector))
+         (n (length old))
+         (delta (- new-len (- end begin)))
+         ;; the last step reads EOF, so some step always reads at or after BEGIN
+         (k (position-if (lambda (step) (> (cltpt/combinator:scan-step-hi step) begin)) old))
+         ;; lowest position read by step j or any after it
+         (min-lo (make-array (1+ n) :initial-element most-positive-fixnum))
+         ;; matchers may test (zerop pos) without reading, so a step that read position 0 may
+         ;; depend on the start of the text and isn't reused after an insertion there.
+         (min-reusable-lo (max end 1))
+         (j k))
+    (loop for idx from (1- n) downto 0
+          do (setf (aref min-lo idx)
+                   (min (aref min-lo (1+ idx))
+                        (cltpt/combinator:scan-step-lo (aref old idx)))))
+    (multiple-value-bind (new-steps synced)
+        (cltpt/combinator:scan-steps
+         text
+         rules
+         :start (cltpt/combinator:scan-step-start (aref old k))
+         :stop-p (lambda (pos)
+                   (loop while (and (< j n)
+                                    (< (+ (cltpt/combinator:scan-step-start (aref old j)) delta)
+                                       pos))
+                         do (incf j))
+                   (and (< j n)
+                        (= (+ (cltpt/combinator:scan-step-start (aref old j)) delta) pos)
+                        (>= (aref min-lo j) min-reusable-lo))))
+      (append (coerce (subseq old 0 k) 'list)
+              new-steps
+              (when synced
+                (loop for idx from j below n
+                      collect (shift-scan-step (aref old idx) delta)))))))
+
+;; ROOT must be the document. the edit in CHANGE has already been applied to its text.
+;; only the combinator work is incremental, the text-object tree is rebuilt from the matches.
 (defun reparse-change-in-tree (root format buffer change result-text)
-  (let* ((change-region (cltpt/buffer:change-region change))
-         (change-start (cltpt/buffer:region-begin change-region))
-         (new-text-len (length result-text))
-         (post-change-end (+ change-start new-text-len))
-         (text-object-types (text-format-text-object-types format))
-         (text-object-types-hash (make-hash-table :test 'eq
-                                                  :size (length text-object-types)))
-         (rules
-           (remove-if-not
-            'identity
-            (loop for type1 in text-object-types
-                  do (setf (gethash type1 text-object-types-hash) t)
-                  collect (text-object-rule-from-subclass type1))))
-         ;; find the deepest child that encloses the changed region
-         (target-obj (or (find-child-enclosing-region
-                          root
-                          (cltpt/buffer:make-region :begin change-start :end post-change-end))
-                         root))
-         (target-region-in-root (relative-child-region root target-obj))
-         (root-text (text-object-text root))
-         (target-obj-parent (text-object-parent target-obj))
-         (target-obj-idx
-           (when target-obj-parent
-             (position
-              target-obj
-              (text-object-children target-obj-parent))))
-         (prev-siblings (when target-obj-parent
-                          (subseq (text-object-children target-obj-parent) 0 target-obj-idx)))
-         (next-siblings (when target-obj-parent
-                          (subseq (text-object-children target-obj-parent) (1+ target-obj-idx))))
-         (reparse-all (typep target-obj 'document))
-         (result
-           (if reparse-all
-               (parse format root-text :doc target-obj)
-               (cltpt/combinator:scan-all-rules
-                nil
-                root-text
-                rules
-                (cltpt/buffer:region-begin target-region-in-root)
-                (cltpt/buffer:region-end target-region-in-root))))
-         (new-objects))
-    (unless reparse-all
-      (loop for m in result
-            do (multiple-value-bind (new-obj updated-objects)
-                   (handle-match
-                    root-text
-                    m
-                    new-objects
-                    text-object-types-hash)
-                 (setf new-objects updated-objects)))
-      ;; filter to top-level text objects (no parent)
-      (setf new-objects
-            (nreverse
-             (remove-if
-              (lambda (item)
-                (text-object-parent item))
-              new-objects)))
-      ;; here we integrate the "new" objects
-      (if target-obj-parent
-          (progn
-            (setf (text-object-children target-obj-parent)
-                  (concatenate 'list
-                               prev-siblings
-                               new-objects
-                               next-siblings))
-            (loop for new-child in new-objects
-                  do (setf (text-object-parent new-child) target-obj-parent)))
-          (setf (text-object-children target-obj) new-objects)))
-    (finalize-doc root)))
+  (declare (ignore buffer))
+  (let* ((region (cltpt/buffer:change-region change))
+         (text (text-object-text root))
+         (types (text-format-text-object-types format))
+         (old-steps (document-parse-steps root))
+         (steps (if old-steps
+                    (rescan-steps old-steps
+                                  text
+                                  (rules-from-types types)
+                                  (cltpt/buffer:region-begin region)
+                                  (cltpt/buffer:region-end region)
+                                  (length result-text))
+                    (cltpt/combinator:scan-steps text (rules-from-types types)))))
+    (build-doc format text steps types root)))
 
 ;; creates a callback function suitable for use with apply-scheduled-changes :on-apply.
 ;; the callback will reparse the affected region after each change is applied,
@@ -280,5 +276,8 @@ FORMAT is the text-format containing the rules for reparsing.
 the callback only reparses changes that have :reparse t in their args.
 returns a function that can be passed as :on-apply to apply-scheduled-changes."
   (lambda (buffer change result-text)
-    (when (getf (cltpt/buffer:change-args change) :reparse)
-      (reparse-change-in-tree root format buffer change result-text))))
+    (if (getf (cltpt/buffer:change-args change) :reparse)
+        (reparse-change-in-tree root format buffer change result-text)
+        ;; the steps no longer describe the text, so the next reparse must be a full one
+        (when (typep root 'document)
+          (setf (document-parse-steps root) nil)))))

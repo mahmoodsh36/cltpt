@@ -6,7 +6,8 @@
    :is-le-eof :reader-from-string :reader-from-input
    :reader-fast-buffer :reader-fast-buffer-length
    :reader-position-if-not
-   :*reader-fast-buffer* :*reader-fast-buffer-length*)
+   :*reader-fast-buffer* :*reader-fast-buffer-length*
+   :*read-lo* :*read-hi*)
   (:export
    :literal :literal-casein :consec :parse :word-matcher :upcase-word-matcher
    :consec-atleast-one :symbol-matcher :scan-all-rules :any :all-but
@@ -15,7 +16,8 @@
    :at-line-end-p :followed-by :separated-atleast-one
    :all-but-whitespace :handle-rule-string :all-upto
    :all-upto-included :succeeded-by :all-upto-without
-   :context-rules :consec-with-optional :prefix-middle-suffix :compile-rule-string
+   :context-rules :scan-steps :scan-step :scan-step-start :scan-step-match
+   :scan-step-lo :scan-step-hi :scan-step-escapes :consec-with-optional :prefix-middle-suffix :compile-rule-string
    :between-whitespace :when-match-after :flanked-by-whitespace :flanked-by-whitespace-or-punctuation
    :horizontal-whitespace-p :position-non-horizontal-whitespace :position-non-horizontal-whitespace-from-end
    :context-parent-begin :context-parent-match :context-copy
@@ -920,6 +922,13 @@ returns (values success-p end-pos) on success, or (values nil nil) on failure."
                                   rules)))
     hash))
 
+(defun try-rules-at (ctx reader i rule-hash unhashed-rules)
+  "return the match of the first rule that matches at I, or nil."
+  (loop for rule in (gethash (reader-char reader i) rule-hash unhashed-rules)
+        for m = (apply-rule ctx rule reader i)
+        when m
+          return (match-set-children-parent m)))
+
 (defun scan-all-rules (ctx input rules &optional (start-idx 0) end-idx)
   "iterate through STR, apply each matcher of RULES repeatedly at each position."
   (let* ((reader (reader-from-input input))
@@ -936,20 +945,61 @@ returns (values success-p end-pos) on success, or (values nil nil) on failure."
       (loop while (if end-idx
                       (< i end-idx)
                       (is-before-eof reader i))
-            do (let ((matched)
-                     (current-char (reader-char reader i)))
-                 (labels ((handle-rule (rule)
-                            (let ((match-result (apply-rule ctx rule reader i)))
-                              (when match-result
-                                (setf i (+ ctx-parent-begin (match-end match-result)))
-                                (push (match-set-children-parent match-result) events)
-                                (setf matched t)))))
-                   (loop for rule in (gethash current-char rule-hash unhashed-rules)
-                         until matched
-                         do (handle-rule rule)
-                         finally (unless matched
-                                   (incf i))))))
+            do (let ((m (try-rules-at ctx reader i rule-hash unhashed-rules)))
+                 (if m
+                     (progn
+                       (setf i (+ ctx-parent-begin (match-end m)))
+                       (push m events))
+                     (incf i))))
       (values (nreverse events) (nreverse *escaped*)))))
+
+;; the top-level scan is split into steps: the positions skipped up to a match, plus the match.
+;; the scan's only state between steps is the position, so a step is fully determined by its
+;; start and the text in [lo, hi), which is what incremental reparsing relies on.
+(defstruct scan-step
+  ;; where scanning resumed
+  (start 0 :type fixnum)
+  ;; nil only for the last step, which runs to EOF without a match
+  (match nil)
+  ;; [lo, hi) is the text read, including failed attempts and lookahead past the match
+  (lo 0 :type fixnum)
+  (hi 0 :type fixnum)
+  (escapes nil :type list))
+
+(defun scan-steps (input rules &key (start 0) stop-p)
+  "scan INPUT from START like `scan-all-rules' at top level, returning the list of steps.
+STOP-P is called with the position after each match, returning true stops the scan there.
+the second value is true if STOP-P stopped the scan."
+  (let* ((reader (reader-from-input input))
+         (*reader-fast-buffer* (reader-fast-buffer reader))
+         (*reader-fast-buffer-length* (reader-fast-buffer-length reader))
+         (rule-hash (hash-rules rules))
+         (unhashed-rules (remove-if 'rule-on-char rules))
+         (ctx (make-context :rules rules :parent-match* nil))
+         (i start)
+         (steps))
+    (declare (type fixnum i))
+    (loop
+      (let ((*read-lo* most-positive-fixnum)
+            (*read-hi* 0)
+            (*escaped*)
+            (step-start i)
+            (m))
+        (loop while (and (null m) (is-before-eof reader i))
+              do (setf m (try-rules-at ctx reader i rule-hash unhashed-rules))
+                 (unless m
+                   (incf i)))
+        (when m
+          (setf i (match-end m)))
+        (push (make-scan-step :start step-start
+                              :match m
+                              :lo *read-lo*
+                              :hi *read-hi*
+                              :escapes (nreverse *escaped*))
+              steps)
+        (cond
+          ((null m) (return (values (nreverse steps) nil)))
+          ((and stop-p (funcall stop-p i)) (return (values (nreverse steps) t))))))))
 
 (defun parse (input rules)
   (scan-all-rules nil input rules 0))
