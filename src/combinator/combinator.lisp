@@ -16,7 +16,7 @@
    :at-line-end-p :followed-by :separated-atleast-one
    :all-but-whitespace :handle-rule-string :all-upto
    :all-upto-included :succeeded-by :all-upto-without
-   :context-rules :scan-steps :scan-step :scan-step-start :scan-step-match
+   :context-rules :scan-steps :scan-step :make-scan-step :scan-step-start :scan-step-match
    :scan-step-lo :scan-step-hi :scan-step-escapes :consec-with-optional :prefix-middle-suffix :compile-rule-string
    :between-whitespace :when-match-after :flanked-by-whitespace :flanked-by-whitespace-or-punctuation
    :horizontal-whitespace-p :position-non-horizontal-whitespace :position-non-horizontal-whitespace-from-end

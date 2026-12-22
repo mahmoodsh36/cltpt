@@ -188,6 +188,7 @@ the function passes the state between recursive calls by returning two values:
             (loop for step in steps
                   append (cltpt/combinator:scan-step-escapes step)))
       (setf (document-parse-steps doc) steps)
+      (setf (document-parsed-text doc) str1)
       doc)))
 
 (defun finalize-doc (doc)
@@ -196,16 +197,17 @@ the function passes the state between recursive calls by returning two values:
   (text-object-finalize doc))
 
 (defun shift-scan-step (step delta)
-  "move STEP, its top-level match and its escapes by DELTA (children are relative)."
-  (incf (cltpt/combinator:scan-step-start step) delta)
-  (incf (cltpt/combinator:scan-step-lo step) delta)
-  (incf (cltpt/combinator:scan-step-hi step) delta)
-  (dolist (m (cons (cltpt/combinator:scan-step-match step)
-                   (cltpt/combinator:scan-step-escapes step)))
-    (when m
-      (incf (cltpt/combinator:match-begin m) delta)
-      (incf (cltpt/combinator:match-end m) delta)))
-  step)
+  "a copy of STEP with its positions moved by DELTA."
+  (flet ((shift-match (m)
+           (cltpt/combinator/match:match-shifted-copy m delta)))
+    (let ((match (cltpt/combinator:scan-step-match step)))
+      (cltpt/combinator:make-scan-step
+       :start (+ (cltpt/combinator:scan-step-start step) delta)
+       :lo (+ (cltpt/combinator:scan-step-lo step) delta)
+       :hi (+ (cltpt/combinator:scan-step-hi step) delta)
+       :match (when match
+                (shift-match match))
+       :escapes (mapcar #'shift-match (cltpt/combinator:scan-step-escapes step))))))
 
 (defun rescan-steps (old-steps text rules begin end new-len)
   "return the scan steps of TEXT, where [BEGIN, END) of the text OLD-STEPS were scanned from has
@@ -245,6 +247,28 @@ edit. from there the old steps are reused, shifted."
               (when synced
                 (loop for idx from j below n
                       collect (shift-scan-step (aref old idx) delta)))))))
+
+(defun reparse (doc format text)
+  "parse TEXT into a new document, reusing the parse of DOC where the text is the same.
+DOC and its objects are left untouched."
+  (let ((old-text (document-parsed-text doc))
+        (old-steps (document-parse-steps doc))
+        (types (text-format-text-object-types format)))
+    (if (null old-steps)
+        (parse format text)
+        (let* ((shorter (min (length old-text) (length text)))
+               (begin (or (mismatch old-text text) shorter))
+               ;; the common suffix may not overlap the common prefix
+               (suffix (min (- shorter begin)
+                            (- (length text)
+                               (or (mismatch text old-text :from-end t) 0))))
+               (steps (rescan-steps old-steps
+                                    text
+                                    (rules-from-types types)
+                                    begin
+                                    (- (length old-text) suffix)
+                                    (- (length text) suffix begin))))
+          (build-doc format text steps types nil)))))
 
 ;; ROOT must be the document. the edit in CHANGE has already been applied to its text.
 ;; only the combinator work is incremental, the text-object tree is rebuilt from the matches.

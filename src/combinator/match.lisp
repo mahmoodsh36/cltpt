@@ -12,7 +12,7 @@
    :make-match :make-match-simple :match-clone :match-rule :match-parent
    :match-set-children-parent :match-props :match :match-region
    :find-submatch :find-submatch-last :find-submatch-all
-   :match-text
+   :match-text :match-shifted-copy
    :find-direct-match-child-by-id))
 
 (in-package :cltpt/combinator/match)
@@ -135,6 +135,17 @@
    :rule (match-rule match)
    :parent nil
    :children (mapcar 'match-clone (match-children match))))
+
+(defun match-shifted-copy (match delta)
+  "a deep copy of the top-level MATCH, moved by DELTA."
+  (labels ((copy (m)
+             (let ((new (copy-match m)))
+               (setf (match-children new) (mapcar #'copy (match-children m)))
+               (match-set-children-parent new))))
+    (let ((new (copy match)))
+      (incf (match-begin new) delta)
+      (incf (match-end new) delta)
+      new)))
 
 ;; implement cltpt/tree interface
 

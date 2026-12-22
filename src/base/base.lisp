@@ -15,7 +15,7 @@
    :text-format-escape :replace-chars-and-escapes
    :text-format-conversion-template
 
-   :parse-file :parse
+   :parse-file :parse :reparse
    :reparse-change-in-tree :make-reparse-callback
 
    :convert-tree :convert-document

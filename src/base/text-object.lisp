@@ -226,6 +226,11 @@ taking care of children indicies would cause issues."
     :accessor document-parse-steps
     :initform nil
     :documentation "the top-level `cltpt/combinator:scan-step' list, kept for incremental reparsing.")
+   ;; unlike the document's own text, conversion doesnt modify this
+   (parsed-text
+    :accessor document-parsed-text
+    :initform nil
+    :documentation "the text that parse-steps were scanned from.")
    (src-file
     :accessor document-src-file
     :initform nil
