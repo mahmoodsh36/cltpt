@@ -213,7 +213,8 @@ the function passes the state between recursive calls by returning two values:
   "return the scan steps of TEXT, where [BEGIN, END) of the text OLD-STEPS were scanned from has
 been replaced by NEW-LEN chars. rescans from the first step that read the edit until the scan
 reaches the start of an old step that, along with every step after it, read only text after the
-edit. from there the old steps are reused, shifted."
+edit. from there the old steps are reused, shifted.
+the second and third values are the bounds of the rescanned part of TEXT."
   (let* ((old (coerce old-steps 'vector))
          (n (length old))
          (delta (- new-len (- end begin)))
@@ -242,33 +243,51 @@ edit. from there the old steps are reused, shifted."
                    (and (< j n)
                         (= (+ (cltpt/combinator:scan-step-start (aref old j)) delta) pos)
                         (>= (aref min-lo j) min-reusable-lo))))
-      (append (coerce (subseq old 0 k) 'list)
-              new-steps
-              (when synced
-                (loop for idx from j below n
-                      collect (shift-scan-step (aref old idx) delta)))))))
+      (values
+       (append (coerce (subseq old 0 k) 'list)
+               new-steps
+               (when synced
+                 (loop for idx from j below n
+                       collect (shift-scan-step (aref old idx) delta))))
+       (cltpt/combinator:scan-step-start (aref old k))
+       (if synced
+           (+ (cltpt/combinator:scan-step-start (aref old j)) delta)
+           (length text))))))
 
-(defun reparse (doc format text)
+;; the tree doesnt depend on EDIT-POS, but the returned bounds do. comparing the texts isnt always
+;; enough to find the edit: when a line is pasted above an identical one, the second line looks like
+;; the new one.
+(defun reparse (doc format text &key edit-pos)
   "parse TEXT into a new document, reusing the parse of DOC where the text is the same.
-DOC and its objects are left untouched."
+DOC and its objects are left untouched.
+EDIT-POS is where TEXT was edited, if it is the result of a single insertion or deletion.
+the second and third values are the begin and end of the part of TEXT that was parsed again.
+neither is in the middle of a top-level match, and the matches outside that part are the same as in
+DOC."
   (let ((old-text (document-parsed-text doc))
         (old-steps (document-parse-steps doc))
         (types (text-format-text-object-types format)))
     (if (null old-steps)
-        (parse format text)
+        (values (parse format text) 0 (length text))
         (let* ((shorter (min (length old-text) (length text)))
-               (begin (or (mismatch old-text text) shorter))
+               (begin (min (or (mismatch old-text text) shorter)
+                           (or edit-pos shorter)))
                ;; the common suffix may not overlap the common prefix
                (suffix (min (- shorter begin)
                             (- (length text)
-                               (or (mismatch text old-text :from-end t) 0))))
-               (steps (rescan-steps old-steps
-                                    text
-                                    (rules-from-types types)
-                                    begin
-                                    (- (length old-text) suffix)
-                                    (- (length text) suffix begin))))
-          (build-doc format text steps types nil)))))
+                               (or (mismatch text old-text :from-end t) 0)))))
+          ;; include a match that ends right at the edit. typing after \end{eq} may stretch its
+          ;; highlighting in an editor, so it has to be redrawn even though the match is the same.
+          (when edit-pos
+            (setf begin (max 0 (1- begin))))
+          (multiple-value-bind (steps rescan-begin rescan-end)
+              (rescan-steps old-steps
+                            text
+                            (rules-from-types types)
+                            begin
+                            (- (length old-text) suffix)
+                            (- (length text) suffix begin))
+            (values (build-doc format text steps types nil) rescan-begin rescan-end))))))
 
 ;; ROOT must be the document. the edit in CHANGE has already been applied to its text.
 ;; only the combinator work is incremental, the text-object tree is rebuilt from the matches.
