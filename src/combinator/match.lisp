@@ -20,7 +20,7 @@
 (declaim (ftype (function (match) fixnum) match-begin match-end))
 
 ;; a match represents a parsed region. inherits from buffer for parent/children/region.
-(defstruct (match (:print-function print-match)
+(defstruct (match (:print-object print-match)
                   (:constructor %make-match))
   ;; identifier for this match
   (id nil :type symbol)
