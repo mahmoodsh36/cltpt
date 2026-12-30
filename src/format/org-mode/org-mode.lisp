@@ -1160,6 +1160,68 @@ they are preceding siblings. this is the case for objects whose rule doesnt
   (let ((my-alist (handle-parsed-org-keywords obj)))
     (cltpt/base:alist-get my-alist kw-name)))
 
+;; a header whose section is still open while nesting. BEGIN is relative to the document.
+(defstruct section
+  header
+  ;; absolute position in the document; the header's own region is relative to its parent
+  begin
+  ;; the objects moved into the section, last one first
+  moved)
+
+;; TODO: note that this behavior is similar to org-mode's in that there is no
+;; way to prevent some text to be detached from a specific header if the header
+;; precedes it in the original text. while this should be default behavior,
+;; maybe we can make it so that its not the only behavior, maybe we should
+;; support different and independent header hierarchies in the same file,
+;; because i have personally seen many complaints about this not being possible
+;; in org-mode itself. this is feasible but will require more work, but for
+;; now this will be sufficient.
+(defun nest-under-headers (doc)
+  "extend each header of DOC over its section, and move the objects in the section into it."
+  (let ((open-sections)
+        (top-level))
+    (flet ((close-section (end)
+             (let* ((section (pop open-sections))
+                    (header (section-header section))
+                    (region (cltpt/base:text-object-text-region header)))
+               ;; region-begin is relative to the parent and section-begin is absolute,
+               ;; so this yields a number relative to the parent.
+               (setf (cltpt/buffer:region-end region)
+                     (+ (cltpt/buffer:region-begin region)
+                        (- end (section-begin section))))
+               (setf (cltpt/base:text-object-children header)
+                     (append (cltpt/base:text-object-children header)
+                             (nreverse (section-moved section)))))))
+      (dolist (child (cltpt/base:text-object-children doc))
+        (let ((begin (cltpt/base:text-object-begin child))
+              (level (when (typep child 'org-header)
+                       (cltpt/base:text-object-property child :level))))
+          (loop while (and level
+                           open-sections
+                           (<= level
+                               (cltpt/base:text-object-property
+                                (section-header (car open-sections))
+                                :level)))
+                do (close-section begin))
+          (let ((section (car open-sections)))
+            (if section
+                (progn
+                  (cltpt/buffer:region-decf (cltpt/base:text-object-text-region child)
+                                            (section-begin section))
+                  (setf (cltpt/base:text-object-parent child) (section-header section))
+                  (push child (section-moved section)))
+                (push child top-level)))
+          (when level
+            ;; the contents of the header needs to start where the metadata
+            ;; and the title text end (i.e., at the end of the initial match).
+            (setf (cltpt/base:text-object-property child :contents-region-spec)
+                  (list :begin-submatch :self
+                        :begin-side :end))
+            (push (make-section :header child :begin begin) open-sections))))
+      (loop while open-sections
+            do (close-section (cltpt/base:text-object-end doc))))
+    (setf (cltpt/base:text-object-children doc) (nreverse top-level))))
+
 (defmethod cltpt/base:text-object-finalize ((obj org-document))
   (let* ((doc-title)
          (doc-id)
@@ -1210,79 +1272,7 @@ they are preceding siblings. this is the case for objects whose rule doesnt
            :titles (cltpt/base:text-object-property obj :titles)
            :desc doc-desc
            :text-obj obj))
-    (let ((header-stack))
-      (loop for child in (cltpt/base:text-object-children obj)
-            for last-header = (car header-stack)
-            do (if (typep child 'org-header)
-                   (let ((popped-header child)
-                         (this-header-level (cltpt/base:text-object-property
-                                             child
-                                             :level))
-                         (last-header-level
-                           (when last-header
-                             (cltpt/base:text-object-property last-header :level))))
-                     ;; if any headers have a "higher" or equal level, we should
-                     ;; discard them and reveal a parent fit to inherit this new
-                     ;; header (if any). also, the new header should be at the front
-                     ;; of the stack.
-                     (loop while (and last-header-level
-                                      (<= this-header-level last-header-level))
-                           do ;; TODO: optimize this, we are running subseq repeatedly here.
-                              (cltpt/base:text-object-extend-in-parent
-                               last-header
-                               (cltpt/base:text-object-begin child))
-                              (setf popped-header (pop header-stack))
-                              (setf last-header (car header-stack))
-                              (setf last-header-level
-                                    (when last-header
-                                      (cltpt/base:text-object-property
-                                       last-header
-                                       :level))))
-                     ;; the contents of the header needs to start where the metadata
-                     ;; and the title text end (i.e., at the end of the initial match).
-                     (setf (cltpt/base:text-object-property child :contents-region-spec)
-                           (list :begin-submatch :self
-                                 :begin-side :end))
-                     (push child header-stack))
-                   ;; if this object not a header, and we have a last header, just
-                   ;; set this as a child of this last header.
-                   (when last-header
-                     ;; TODO: optimize this, this is very slow.
-                     (cltpt/base:text-object-move child last-header))))
-      ;; at the end, the text after the last header (if any) needs to be moved
-      ;; into the region of the last header (again, if any. as in, if any headers
-      ;; exist at all).
-      ;; TODO: note that this behavior is similar to org-mode's in that there is no
-      ;; way to prevent some text to be detached from a specific header if the header
-      ;; precedes it in the original text. while this should be default behavior,
-      ;; maybe we can make it so that its not the only behavior, maybe we should
-      ;; support different and independent header hierarchies in the same file,
-      ;; because i have personally seen many complaints about this not being possible
-      ;; in org-mode itself. this is feasible but will require more work, but for
-      ;; now this will be sufficient.
-      (when header-stack
-        ;; extend all remaining headers on the stack to the end of the document,
-        ;; from deepest to shallowest so that deeper headers get absorbed as
-        ;; children of shallower ones via text-object-extend-in-parent.
-        (let ((doc-end (cltpt/base:text-object-end obj)))
-          (dolist (header header-stack)
-            (cltpt/base:text-object-extend-in-parent header doc-end)))
-        ;; then ensure all headers encompass their children
-        (dolist (header (reverse header-stack)) ; process from deepest to shallowest
-          (let ((children (cltpt/base:text-object-children header)))
-            (when children
-              (let* ((header-begin (cltpt/base:text-object-begin header))
-                     (header-end (cltpt/base:text-object-end header))
-                     (max-child-abs-end
-                       (reduce #'max
-                               children
-                               :key (lambda (child)
-                                      (+ (cltpt/base:text-object-begin header)
-                                         (cltpt/base:text-object-end child))))))
-                (when (> max-child-abs-end header-end)
-                  (cltpt/base:text-object-extend-in-parent
-                   header
-                   max-child-abs-end))))))))))
+    (nest-under-headers obj)))
 
 (defun ensure-latex-previews-generated (org-doc)
   (let ((mylist))
